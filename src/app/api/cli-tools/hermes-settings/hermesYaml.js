@@ -1,0 +1,205 @@
+
+export const MODEL_BLOCK_RE = /^model:[ \t]*\r?\n((?:[ \t]+.*\r?\n?|[ \t]*\r?\n)*)/m;
+export const MODEL_SCALAR_RE = /^model:[ \t]*[^\r\n]*\r?\n?/m;
+export const DELEGATION_BLOCK_RE = /^delegation:[ \t]*\r?\n((?:[ \t]+.*\r?\n?|[ \t]*\r?\n)*)/m;
+export const AUX_BLOCK_RE = /^auxiliary:[ \t]*\r?\n((?:(?:[ \t]+.*\r?\n?)|(?:[ \t]*\r?\n))*)/m;
+export const auxRoleRe = (role) => new RegExp(`^  ${role}:[ \\t]*\\r?\\n(?:(?:[ \\t]{4,}.*\\r?\\n?)|(?:[ \\t]*\\r?\\n))*`, "m");
+
+export const buildModelBlock = (model, baseUrl) =>
+  `model:\n  default: "${model}"\n  provider: "custom"\n  base_url: "${baseUrl}"\n  api_key: \${OPENAI_API_KEY}\n`;
+
+export const buildDelegationBlock = (model, baseUrl) =>
+  `delegation:\n  model: "${model}"\n  provider: "custom"\n  base_url: "${baseUrl}"\n  api_key: \${OPENAI_API_KEY}\n`;
+
+export const buildAuxRoleBlock = (role, model, baseUrl) =>
+  `  ${role}:\n    provider: "custom"\n    model: "${model}"\n    base_url: "${baseUrl}"\n    api_key: \${OPENAI_API_KEY}\n`;
+
+const parseKeyValues = (body) => {
+  const get = (key) => {
+    const m = body.match(new RegExp(`^[ \\t]+${key}:[ \\t]*["']?([^"'\\r\\n]+)["']?`, "m"));
+    return m ? m[1].trim() : null;
+  };
+  return get;
+};
+
+export const parseModelBlock = (yaml) => {
+  const match = yaml.match(MODEL_BLOCK_RE);
+  if (!match) return null;
+  const get = parseKeyValues(match[1] || "");
+  return {
+    default: get("default"),
+    provider: get("provider"),
+    base_url: get("base_url"),
+    api_key: get("api_key"),
+  };
+};
+
+export const upsertModelBlock = (yaml, newBlock) => {
+  if (MODEL_BLOCK_RE.test(yaml)) return yaml.replace(MODEL_BLOCK_RE, newBlock);
+  if (MODEL_SCALAR_RE.test(yaml)) return yaml.replace(MODEL_SCALAR_RE, newBlock);
+  return yaml.length > 0 ? `${newBlock}\n${yaml}` : newBlock;
+};
+
+export const upsertDelegationBlock = (yaml, newBlock) => {
+  if (DELEGATION_BLOCK_RE.test(yaml)) return yaml.replace(DELEGATION_BLOCK_RE, newBlock);
+  return yaml.endsWith("\n") || yaml.length === 0 ? `${yaml}${newBlock}` : `${yaml}\n${newBlock}`;
+};
+
+export const removeDelegationBlock = (yaml) => yaml.replace(DELEGATION_BLOCK_RE, "");
+
+export const upsertAuxRole = (yaml, role, roleBlock) => {
+  const re = auxRoleRe(role);
+  const m = yaml.match(AUX_BLOCK_RE);
+  if (!m) {
+    const block = `auxiliary:\n${roleBlock}`;
+    return yaml.endsWith("\n") || yaml.length === 0 ? `${yaml}${block}` : `${yaml}\n${block}`;
+  }
+  const body = re.test(m[1]) ? m[1].replace(re, roleBlock) : `${m[1]}${roleBlock}`;
+  return yaml.replace(AUX_BLOCK_RE, `auxiliary:\n${body}`);
+};
+
+export const removeAuxRole = (yaml, role) => {
+  const m = yaml.match(AUX_BLOCK_RE);
+  if (!m) return yaml;
+  const body = m[1].replace(auxRoleRe(role), "");
+  if (body.trim() === "") return yaml.replace(AUX_BLOCK_RE, "");
+  return yaml.replace(AUX_BLOCK_RE, `auxiliary:\n${body}`);
+};
+
+export const parseAuxRoles = (yaml) => {
+  const m = yaml.match(AUX_BLOCK_RE);
+  if (!m) return {};
+  const roles = {};
+  const subRe = /^  ([A-Za-z0-9_]+):[ \t]*\r?\n((?:(?:[ \t]{4,}.*\r?\n?)|(?:[ \t]*\r?\n))*)/gm;
+  let sm;
+  while ((sm = subRe.exec(m[1]))) {
+    const get = parseKeyValues(sm[2]);
+    roles[sm[1]] = { model: get("model"), provider: get("provider"), base_url: get("base_url") };
+  }
+  return roles;
+};
+
+export const parseDelegationBlock = (yaml) => {
+  const match = yaml.match(DELEGATION_BLOCK_RE);
+  if (!match) return null;
+  const get = parseKeyValues(match[1] || "");
+  return { model: get("model"), provider: get("provider"), base_url: get("base_url") };
+};
+
+export const removeModelBlock = (yaml) => {
+  if (MODEL_BLOCK_RE.test(yaml)) return yaml.replace(MODEL_BLOCK_RE, "").replace(/^\n+/, "");
+  if (MODEL_SCALAR_RE.test(yaml)) return yaml.replace(MODEL_SCALAR_RE, "").replace(/^\n+/, "");
+  return yaml;
+};
+
+export const upsertEnvVar = (envText, key, value) => {
+  const re = new RegExp(`^${key}=.*$`, "m");
+  const line = `${key}=${value}`;
+  if (re.test(envText)) return envText.replace(re, line);
+  return envText.length > 0 && !envText.endsWith("\n") ? `${envText}\n${line}\n` : `${envText}${line}\n`;
+};
+
+export const removeEnvVar = (envText, key) => {
+  const re = new RegExp(`^${key}=.*\\r?\\n?`, "m");
+  return envText.replace(re, "");
+};
+
+export const has9RouterConfig = (modelCfg) => {
+  if (!modelCfg?.base_url) return false;
+  return modelCfg.provider === "custom" && /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(modelCfg.base_url);
+};
+
+export const isCustomBlock = (cfg) => cfg?.provider === "custom";
+
+export const STT_BLOCK_RE = /^stt:[ \t]*\r?\n((?:[ \t]+.*\r?\n?|[ \t]*\r?\n)*)/m;
+const sttSubRe = (name) =>
+  new RegExp(`^  ${name}:[ \\t]*\\r?\\n((?:(?:[ \\t]{4,}.*\\r?\\n?)|(?:[ \\t]*\\r?\\n))*)`, "m");
+const STT_API_KEY_REF = "${OPENAI_API_KEY}";
+const stripYamlQuotes = (value) => value.replace(/^[ \t]*["']|["'][ \t]*$/g, "").trim();
+
+export const parseSttBlock = (yaml) => {
+  const match = yaml.match(STT_BLOCK_RE);
+  if (!match) return null;
+  const lines = (match[1] || "").split(/\r?\n/);
+  const direct = {};
+  const openai = {};
+  let current = null;
+  for (const line of lines) {
+    if (/^  \S/.test(line)) {
+      const kv = line.match(/^  ([A-Za-z0-9_]+):[ \t]*(.*)$/);
+      current = null;
+      if (kv && kv[2] !== "") direct[kv[1]] = stripYamlQuotes(kv[2]);
+      else if (kv) current = kv[1];
+    } else if (current === "openai" && /^ {4,}\S/.test(line)) {
+      const kv = line.match(/^ {4,}([A-Za-z0-9_]+):[ \t]*(.*)$/);
+      if (kv && kv[2] !== "") openai[kv[1]] = stripYamlQuotes(kv[2]);
+    }
+  }
+  return {
+    enabled: direct.enabled ?? null,
+    provider: direct.provider ?? null,
+    model: openai.model ?? null,
+    base_url: openai.base_url ?? null,
+    api_key: openai.api_key ?? null,
+  };
+};
+
+export const is9RouterStt = (cfg) =>
+  cfg?.provider === "openai" && !!cfg?.base_url && cfg?.api_key === STT_API_KEY_REF;
+
+export const buildSttBlock = (model, baseUrl) =>
+  `stt:\n  enabled: true\n  provider: "openai"\n  openai:\n    model: "${model}"\n    base_url: "${baseUrl}"\n    api_key: ${STT_API_KEY_REF}\n`;
+
+const upsertSttDirect = (body, key, value) => {
+  const re = new RegExp(`^  ${key}:[^\\r\\n]*`, "m");
+  if (re.test(body)) return body.replace(re, `  ${key}: ${value}`);
+  const head = `  ${key}: ${value}\n`;
+  return body.length > 0 && !body.endsWith("\n") ? `${body}\n${head}` : `${body}${head}`;
+};
+
+const upsertSttOpenai = (body, key, value) => {
+  const sub = body.match(sttSubRe("openai"));
+  if (!sub) {
+    const block = `  openai:\n    ${key}: ${value}\n`;
+    return body.length > 0 && !body.endsWith("\n") ? `${body}\n${block}` : `${body}${block}`;
+  }
+  const re = new RegExp(`^ {4}${key}:[^\\r\\n]*`, "m");
+  const subBody = re.test(sub[1])
+    ? sub[1].replace(re, `    ${key}: ${value}`)
+    : sub[1].endsWith("\n") || sub[1].length === 0
+      ? `${sub[1]}    ${key}: ${value}\n`
+      : `${sub[1]}\n    ${key}: ${value}\n`;
+  return body.replace(sttSubRe("openai"), `  openai:\n${subBody}`);
+};
+
+export const upsertStt9Router = (yaml, model, baseUrl) => {
+  let body = yaml.match(STT_BLOCK_RE)?.[1] ?? null;
+  if (body === null) {
+    const prefix = yaml.length === 0 ? "" : yaml.endsWith("\n") ? yaml : `${yaml}\n`;
+    return `${prefix}${buildSttBlock(model, baseUrl)}`;
+  }
+  body = upsertSttDirect(body, "enabled", "true");
+  body = upsertSttDirect(body, "provider", `"openai"`);
+  body = upsertSttOpenai(body, "model", `"${model}"`);
+  body = upsertSttOpenai(body, "base_url", `"${baseUrl}"`);
+  body = upsertSttOpenai(body, "api_key", STT_API_KEY_REF);
+  return yaml.replace(STT_BLOCK_RE, `stt:\n${body}`);
+};
+
+export const removeStt9Router = (yaml) => {
+  const match = yaml.match(STT_BLOCK_RE);
+  if (!match) return yaml;
+  let body = match[1] || "";
+  body = body.replace(/^  enabled:[ \t]*["']?true["']?[ \t]*\r?\n?/m, "");
+  body = body.replace(/^  provider:[ \t]*["']?openai["']?[ \t]*\r?\n?/m, "");
+  const sub = body.match(sttSubRe("openai"));
+  if (sub) {
+    let subBody = sub[1] || "";
+    for (const key of ["model", "base_url", "api_key"]) {
+      subBody = subBody.replace(new RegExp(`^ {4}${key}:[^\\r\\n]*\\r?\\n?`, "m"), "");
+    }
+    body = body.replace(sttSubRe("openai"), subBody.trim() === "" ? "" : `  openai:\n${subBody}`);
+  }
+  if (body.trim() === "") return yaml.replace(STT_BLOCK_RE, "").replace(/^\n+/, "");
+  return yaml.replace(STT_BLOCK_RE, `stt:\n${body}`);
+};
