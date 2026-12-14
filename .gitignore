@@ -114,6 +114,8 @@ debug.log
 *.bak
 backups/
 db/
+# keep the source database layer tracked (git prunes ignored dirs otherwise)
+!src/lib/db/
 .jakyrouter/
 .9router/
 agent-workspace/
