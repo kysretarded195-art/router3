@@ -15,9 +15,12 @@ import { Radio } from "lucide-react";
 import Card from "@/shared/components/Card";
 import { Skeleton } from "@/shared/components/Loading";
 
+const fmtFull = (n) => new Intl.NumberFormat("en-US").format(Math.round(Number(n || 0)));
+
 const fmtTokens = (n) => {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n || 0);
 };
 
@@ -31,9 +34,9 @@ const VIEW_MODES = [
 ];
 
 const VIEW_CONFIG = {
-  tokens: { dataKey: "tokens", color: "#6366f1", gradId: "gradTokens", formatter: fmtTokens, label: "Tokens" },
-  requests: { dataKey: "requests", color: "#14b8a6", gradId: "gradRequests", formatter: fmtRequests, label: "Requests" },
-  cost: { dataKey: "cost", color: "#f59e0b", gradId: "gradCost", formatter: fmtCost, label: "Cost" },
+  tokens: { dataKey: "tokens", color: "#6366f1", gradId: "gradTokens", formatter: fmtTokens, fullFormatter: fmtFull, label: "Tokens" },
+  requests: { dataKey: "requests", color: "#14b8a6", gradId: "gradRequests", formatter: fmtRequests, fullFormatter: fmtFull, label: "Requests" },
+  cost: { dataKey: "cost", color: "#f59e0b", gradId: "gradCost", formatter: fmtCost, fullFormatter: fmtCost, label: "Cost" },
 };
 
 export default function UsageChart({ period = "7d", refreshKey = 0 }) {
@@ -102,11 +105,11 @@ export default function UsageChart({ period = "7d", refreshKey = 0 }) {
           </span>
           {!loading && (
             <div className="flex items-center gap-1.5 text-[11px] font-mono text-text-muted">
-              <span className="px-2 py-0.5 rounded-full glass-pill">
-                Total: <strong className="text-text-main">{cfg.formatter(periodTotal)}</strong>
+              <span className="px-2 py-0.5 rounded-full glass-pill tabular-nums">
+                Total: <strong className="text-text-main">{cfg.fullFormatter(periodTotal)}</strong>
               </span>
-              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full glass-pill">
-                Peak: <strong className="text-text-main">{cfg.formatter(peakVal)}</strong>
+              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full glass-pill tabular-nums">
+                Peak: <strong className="text-text-main">{cfg.fullFormatter(peakVal)}</strong>
               </span>
             </div>
           )}
@@ -179,7 +182,7 @@ export default function UsageChart({ period = "7d", refreshKey = 0 }) {
                 fontSize: "12px",
                 boxShadow: "0 12px 32px rgba(0,0,0,0.22)",
               }}
-              formatter={(value) => [cfg.formatter(value), cfg.label]}
+              formatter={(value) => [cfg.fullFormatter(value), cfg.label]}
             />
             <Area
               key={`area-${period}-${viewMode}`}

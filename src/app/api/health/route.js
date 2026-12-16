@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 
-export const dynamic = "force-dynamic";
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "*",
+};
 
-// Lightweight liveness probe for container hosts (Railway, Docker, k8s).
-// Keep it dependency-free so it stays cheap and cannot fail on provider state.
 export async function GET() {
-  return NextResponse.json({
-    status: "ok",
-    uptime: Math.round(process.uptime()),
-  });
+  return NextResponse.json({ ok: true }, { headers: CORS_HEADERS });
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
 }

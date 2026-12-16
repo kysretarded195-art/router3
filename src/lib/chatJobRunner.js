@@ -27,6 +27,41 @@ const APPROVAL_REQUIRED_TOOLS = new Set([
 
 const ALWAYS_PROMPT_UNLESS_EXPLICIT = new Set(["run_terminal", "install_package"]);
 
+const PLAN_MODE_MUTATING_TOOLS = new Set([
+  "write_file",
+  "patch_file",
+  "create_folder",
+  "move_file",
+  "delete_file",
+  "archive_files",
+  "unarchive_file",
+  "run_terminal",
+  "run_code",
+  "run_tests",
+  "install_package",
+  "install_skill",
+  "patch_skill",
+]);
+
+const PARALLEL_READ_ONLY_TOOLS = new Set([
+  "read_file",
+  "list_files",
+  "grep_search",
+  "web_search",
+  "web_fetch",
+  "git_tool",
+  "vps_info",
+  "check_services",
+  "search_memory",
+  "list_skills",
+  "read_skill",
+  "router_status",
+  "calculator",
+  "current_time",
+]);
+
+const MAX_COMPLETION_GATE_NUDGES = 2;
+
 async function ensureTranslators() {
   if (!translatorsReady) {
     await initTranslators();
@@ -320,36 +355,74 @@ function compactWorkingMessages(messages) {
 
 function normalizeQuestionsPayload(args) {
   const title = String(args?.title || "Quick question").trim();
-  const rawList = Array.isArray(args?.questions) ? args.questions : [];
+  let rawList = Array.isArray(args?.questions) ? args.questions : [];
+  if (rawList.length === 0 && args?.question) {
+    rawList = [
+      {
+        id: args.id || "q_0",
+        question: args.question,
+        multiSelect: args.multiSelect ?? args.multi_select ?? args.multiple,
+        allowOther: args.allowOther ?? args.allow_other,
+        options: args.options || args.choices || [],
+      },
+    ];
+  }
   const questions = rawList.slice(0, 6).map((q, idx) => {
-    const rawOpts = Array.isArray(q?.options) ? q.options : [];
+    const rawOpts = Array.isArray(q?.options) ? q.options : (Array.isArray(q?.choices) ? q.choices : []);
     const options = rawOpts.slice(0, 8).map((opt) => {
-      if (typeof opt === "string") return { label: opt.trim(), description: "", recommended: false };
+      if (typeof opt === "string") {
+        const isRec = /\(recommended\)/i.test(opt);
+        return { label: opt.replace(/\s*\(recommended\)\s*/gi, "").trim(), description: "", recommended: isRec };
+      }
       return {
-        label: String(opt?.label || "").trim(),
-        description: String(opt?.description || "").trim(),
-        recommended: Boolean(opt?.recommended),
+        label: String(opt?.label || opt?.title || opt?.text || opt?.name || "").trim(),
+        description: String(opt?.description || opt?.desc || opt?.detail || "").trim(),
+        recommended: Boolean(opt?.recommended || opt?.isRecommended),
       };
     }).filter((o) => o.label);
     return {
       id: String(q?.id || `q_${idx}`).trim(),
-      question: String(q?.question || "").trim(),
-      multiSelect: Boolean(q?.multiSelect),
-      allowOther: q?.allowOther !== false,
+      question: String(q?.question || q?.prompt || q?.text || "").trim(),
+      multiSelect: Boolean(q?.multiSelect || q?.multi_select || q?.multiple),
+      allowOther: q?.allowOther !== false && q?.allow_other !== false,
       options,
     };
   }).filter((q) => q.question && q.options.length > 0);
   return { title, questions };
 }
 
-function normalizePlanSteps(rawSteps) {
+function normalizePlanSteps(rawSteps, prevSteps = []) {
   const validStatuses = new Set(["pending", "in_progress", "done", "skipped", "failed"]);
-  return (Array.isArray(rawSteps) ? rawSteps : []).slice(0, 20).map((s, idx) => ({
-    id: `step_${idx}`,
-    title: String(s?.title || s || "").trim(),
-    status: validStatuses.has(s?.status) ? s.status : "pending",
-    note: s?.note ? String(s.note).trim().slice(0, 180) : "",
-  })).filter((s) => s.title);
+  const prevByTitle = new Map(
+    (Array.isArray(prevSteps) ? prevSteps : []).map((p) => [String(p?.title || "").toLowerCase(), p])
+  );
+  const now = new Date().toISOString();
+  return (Array.isArray(rawSteps) ? rawSteps : []).slice(0, 20).map((s, idx) => {
+    const title = String(s?.title || s || "").trim();
+    const status = validStatuses.has(s?.status) ? s.status : "pending";
+    const prev = prevByTitle.get(title.toLowerCase());
+    return {
+      id: s?.id || prev?.id || `step_${idx}`,
+      title,
+      status,
+      note: s?.note ? String(s.note).trim().slice(0, 220) : "",
+      startedAt: prev?.startedAt || (status === "in_progress" ? now : null),
+      completedAt: status === "done" || status === "skipped" || status === "failed" ? (prev?.completedAt || now) : null,
+    };
+  }).filter((s) => s.title);
+}
+
+function buildLivePlanAnchorMessage(plan = []) {
+  if (!Array.isArray(plan) || plan.length === 0) return null;
+  const doneCount = plan.filter((s) => s.status === "done").length;
+  const remaining = plan.filter((s) => s.status === "pending" || s.status === "in_progress");
+  if (remaining.length === 0) return null;
+  const lines = plan.map((s, i) => `${i + 1}. [${s.status}] ${s.title}${s.note ? ` — ${s.note}` : ""}`).join("\n");
+  return {
+    role: "system",
+    __ephemeralAnchor: true,
+    content: `<live_plan_state completed="${doneCount}/${plan.length}">\n${lines}\nKeep executing the current in_progress step, verify your work, and call update_plan as each step finishes before moving to the next.\n</live_plan_state>`,
+  };
 }
 
 async function runInternalChatTurn({ modelId, messages, tools, sampling, thinkingEffort, signal, onTextChunk, onReasoningChunk }) {
@@ -712,7 +785,7 @@ export function answerRunQuestion(runId, answers, skipped = false) {
   return { ok: true };
 }
 
-export function decideRunPlan(runId, decision, feedback = "") {
+export function decideRunPlan(runId, decision, feedback = "", editedSteps = null) {
   const run = RUNS_MAP.get(runId);
   if (!run || !run.planApprovalResolver) return { ok: false, error: "No pending plan approval" };
   const clean = decision === "approve" ? "approve" : "revise";
@@ -720,8 +793,14 @@ export function decideRunPlan(runId, decision, feedback = "") {
   run.planApprovalResolver = null;
   run.pendingPlanApproval = null;
   run.statusNote = "";
+  const normalizedEdited = Array.isArray(editedSteps) && editedSteps.length > 0
+    ? normalizePlanSteps(editedSteps, run.plan)
+    : null;
+  if (clean === "approve" && normalizedEdited) {
+    run.plan = normalizedEdited;
+  }
   run.emitter.emit("update", serializeRunSnapshot(run));
-  resolver({ decision: clean, feedback: String(feedback || "").trim() });
+  resolver({ decision: clean, feedback: String(feedback || "").trim(), editedSteps: normalizedEdited });
   return { ok: true, decision: clean };
 }
 
@@ -789,7 +868,10 @@ export function startChatRun({
   const effectiveMode = mode === "agent" ? "agent" : "chat";
 
   const existing = getChatSession(safeSessionId);
-  const carriedPlan = Array.isArray(existing?.plan) ? existing.plan : [];
+  const rawExistingPlan = Array.isArray(existing?.plan) ? existing.plan : [];
+  const carriedPlan = rawExistingPlan.some((s) => s.status === "pending" || s.status === "in_progress")
+    ? rawExistingPlan
+    : [];
 
   const assistantMsg = {
     id: assistantMessageId,
@@ -833,6 +915,7 @@ export function startChatRun({
     statusNote: "",
     mode: effectiveMode,
     planMode: Boolean(planMode),
+    planApproved: false,
     turnCount: 0,
     startedAt: Date.now(),
     userAborted: false,
@@ -1052,7 +1135,7 @@ export function startChatRun({
         ? `\n\n<active_session_plan>\n${carriedPlan.map((p, i) => `${i + 1}. [${p.status}] ${p.title}${p.note ? ` (${p.note})` : ""}`).join("\n")}\n</active_session_plan>`
         : "";
       const planModePrompt = isAgent && run.planMode
-        ? `\n\n<plan_mode_active>\nPlan Mode is ON. Before making file modifications or running mutating/terminal actions, first inspect what you need with read-only tools, then call propose_plan(title, summary, steps) to present a clear execution plan and wait for the user's approval. Only execute after approval.\n</plan_mode_active>`
+        ? `\n\n<plan_mode_active>\nPlan Mode is ON and strictly enforced. Mutating tools (write_file, patch_file, delete_file, run_terminal, install_package, etc.) are blocked until the user approves your plan.\n1. First inspect what you need with read-only tools and call ask_user if key requirements or design choices are ambiguous.\n2. Then call propose_plan(title, summary, steps) to present a concrete, ordered execution plan.\n3. Once approved, execute the plan step-by-step right away and update live progress with update_plan (pending -> in_progress -> done) as you complete each step.\n</plan_mode_active>`
         : "";
       const thinkingHint = thinkingEffort === "off"
         ? "\nRespond directly and concisely without verbose internal reasoning."
@@ -1072,7 +1155,7 @@ export function startChatRun({
         ? [
             {
               role: "system",
-              content: `You are a Hermes/Claude-class autonomous AI Agent inside JakyRouter Playground with full VPS terminal access (run_terminal with optional cwd and background=true for >60s jobs), inline code execution (run_code), background job monitoring (process_status, stop_process), git inspection (git_tool), VPS services & health (check_services, vps_info), interactive clarifying questions (ask_user), plan proposals (propose_plan), live task checklist (update_plan), persistent memory (save_memory, search_memory), workspace file tools (list_files, grep_search, read_file, write_file, create_folder, patch_file, move_file, archive_files, unarchive_file, delete_file, send_file), live web preview (preview_web with either static HTML path OR live running localhost port), visual tools (generate_svg, generate_image), HTTP REST client (http_request), live web_search & web_fetch, self-improving skills manager (list_skills, read_skill, install_skill, patch_skill), router_status, calculator, and clock.${workspaceContext}${skillsCatalog}${learnedSkillsBlock}${memSummary}${activePlanSummary}${recentToolHistory}${planModePrompt}${explicitSkillContext}${thinkingHint}${customSys}\n\nOperating rules:\n1. Never stop mid-task: work autonomously end-to-end across as many tool steps as needed until the task is genuinely complete.\n2. Whenever you need clarification, preferences, or a choice from the user (instead of writing plain A/B text options), call ask_user with clear structured options.\n3. For multi-step projects, publish and keep update_plan updated as steps move from pending -> in_progress -> done.\n4. For long-running commands (>60s like builds, installs, or dev servers), set background=true on run_terminal and monitor via process_status instead of blocking.\n5. When running a live frontend/backend web app (Next.js, Vite, Express, Fastify, FastAPI, Python http.server), pick a free port (avoid 20127/20128), launch with background=true, verify alive=true and a real listening port in detectedPorts (if alive=false or exitCode!=0, read outputTail, fix the bug, and relaunch — NEVER claim a server is running when it crashed or was not restarted!), then call preview_web({ port: <actual_port>, title: "..." }) so the live app is verified reachable and opens automatically in the user's Preview Canvas. For static workspace projects, save files with write_file and call preview_web({ path: "index.html" }).\n6. Whenever you discover a reusable codebase pattern, fix, or user correction, upgrade or create a skill via patch_skill.\n7. Use crisp Markdown (LaTeX math $...$ / $$...$$, Mermaid diagrams, tables, callouts, fenced code blocks). Never emit internal XML context tags in replies.`,
+              content: `You are a Claude/Hermes-class autonomous AI Agent inside JakyRouter Playground with full VPS terminal access (run_terminal with optional cwd and background=true for >60s jobs), inline code execution (run_code), background job monitoring (process_status, stop_process), git inspection (git_tool), VPS services & health (check_services, vps_info), interactive clarifying questions (ask_user), plan proposals (propose_plan), live task checklist (update_plan), persistent memory (save_memory, search_memory), workspace file tools (list_files, grep_search, read_file, write_file, create_folder, patch_file, move_file, archive_files, unarchive_file, delete_file, send_file), live web preview (preview_web with either static HTML path OR live running localhost port), visual tools (generate_svg, generate_image), HTTP REST client (http_request), live web_search & web_fetch, self-improving skills manager (list_skills, read_skill, install_skill, patch_skill), router_status, calculator, and clock.${workspaceContext}${skillsCatalog}${learnedSkillsBlock}${memSummary}${activePlanSummary}${recentToolHistory}${planModePrompt}${explicitSkillContext}${thinkingHint}${customSys}\n\nOperating workflow (Claude-grade execution):\n1. Explore in parallel: batch independent read-only tool calls (read_file, list_files, grep_search, web_search, git_tool) in the same turn to gather context fast.\n2. Clarify before guessing: whenever requirements, architecture, stack, or design choices have meaningful trade-offs, ALWAYS call ask_user (1-4 concise structured questions with option descriptions and recommended: true on the strongest default) instead of plain-text A/B lists.\n3. Disciplined Live Plan Execution: for any multi-step task (3+ steps), publish a concrete ordered checklist with update_plan at the start (step 1 = in_progress), execute step-by-step, verify each milestone (syntax/build/tests/health check), and call update_plan right after each step completes (done + next in_progress). Never finish with pending/in_progress steps left dangling or unresolved build/test errors.\n4. Inline Media & Document Delivery: whenever you deliver media (images, video, audio) or documents (PDF, DOCX, XLSX, PPTX, MD, HTML, ZIP, SVG) via send_file, generate_image, generate_svg, or write_file(deliver=true), they appear inline right at that point in the conversation — so call them exactly where they make the most sense in your explanation.\n5. Long jobs & live apps: use background=true on run_terminal for >60s commands or dev servers (avoid ports 20127/20128), verify alive=true and real detectedPorts via process_status (fix & relaunch if crashed), then call preview_web({ port, title }). For static apps, write files and call preview_web({ path: "index.html" }).\n6. Continuous learning: when you discover a reusable codebase fix or user convention, update or create a skill via patch_skill.\n7. Output quality: crisp Markdown (LaTeX $...$ / $$...$$, Mermaid diagrams, tables, fenced code blocks). Never echo internal XML tags.`,
             },
             ...convMsgs,
           ]
@@ -1080,7 +1163,7 @@ export function startChatRun({
           ? [
               {
                 role: "system",
-                content: `You are a Claude-class conversational AI assistant inside JakyRouter Playground with live web search & page reading (web_search, web_fetch), interactive clarifying questions (ask_user), smart mode escalation (suggest_agent_mode), interactive Artifacts (preview_web, generate_svg, write_file, send_file), workspace file & folder tools (list_files, read_file, create_folder, patch_file, move_file, delete_file, archive_files, unarchive_file), skills (list_skills, read_skill), persistent memory (search_memory, save_memory), calculator, and current_time.${workspaceContext}${skillsCatalog}${learnedSkillsBlock}${memSummary}${recentToolHistory}${explicitSkillContext}${thinkingHint}${customSys}\n\nGuidelines:\n1. Use web_search (and web_fetch when deeper verification helps) for recent events, docs, prices, benchmarks, or anything requiring up-to-date facts; sources automatically display as rich citation cards after your reply.\n2. When the user asks for something that requires Agent-only capabilities (running shell/VPS commands, starting a live frontend/backend dev server, installing npm/pip packages, running code/tests, checking git/PM2/VPS services, or router_status), call suggest_agent_mode(reason, capabilities, suggestedPrompt) so the user gets a 1-click prompt to switch to Agent mode and run it immediately.\n3. When requirements are genuinely ambiguous and need user choices, call ask_user instead of plain A/B text.\n4. For interactive web apps, slide decks, or diagrams, use preview_web or generate_svg. Ordinary workspace file writes do not need deliver=true.\n5. Format replies in crisp Markdown (LaTeX math $...$ / $$...$$, Mermaid diagrams, tables, callouts, fenced code blocks). Never emit internal XML context tags in replies.`,
+                content: `You are a Claude-class conversational AI assistant inside JakyRouter Playground with live web search & page reading (web_search, web_fetch), interactive clarifying questions (ask_user), smart mode escalation (suggest_agent_mode), interactive Artifacts (preview_web, generate_svg, write_file, send_file), workspace file & folder tools (list_files, read_file, create_folder, patch_file, move_file, delete_file, archive_files, unarchive_file), skills (list_skills, read_skill), persistent memory (search_memory, save_memory), calculator, and current_time.${workspaceContext}${skillsCatalog}${learnedSkillsBlock}${memSummary}${recentToolHistory}${explicitSkillContext}${thinkingHint}${customSys}\n\nGuidelines:\n1. Use web_search (and web_fetch when deeper verification helps) for recent events, docs, prices, benchmarks, or anything requiring up-to-date facts; sources automatically display as rich citation cards after your reply.\n2. When the user asks for something that requires Agent-only capabilities (running shell/VPS commands, starting a live frontend/backend dev server, installing npm/pip packages, running code/tests, checking git/PM2/VPS services, or router_status), call suggest_agent_mode(reason, capabilities, suggestedPrompt) so the user gets a 1-click prompt to switch to Agent mode and run it immediately.\n3. Interactive Q&A (Claude-style): Whenever requirements, preferences, style, scope, or choices are ambiguous or offer multiple directions, ALWAYS call ask_user with structured clickable options (clear labels, short descriptions, and recommended: true on the best option) instead of writing plain-text A/B lists.\n4. For interactive web apps, slide decks, or diagrams, use preview_web or generate_svg. Ordinary workspace file writes do not need deliver=true.\n5. Format replies in crisp Markdown (LaTeX math $...$ / $$...$$, Mermaid diagrams, tables, callouts, fenced code blocks). Never emit internal XML context tags in replies.`,
               },
               ...convMsgs,
             ]
@@ -1092,6 +1175,25 @@ export function startChatRun({
             ];
 
       let lengthContinuations = 0;
+      let completionGateNudges = 0;
+
+      const pushInlineArtifactBlock = (artifact) => {
+        if (!artifact) return;
+        const artKey = artifact.path || artifact.id || artifact.name;
+        const existsIdx = run.artifacts.findIndex((a) => (a.path || a.id || a.name) === artKey);
+        if (existsIdx >= 0) run.artifacts[existsIdx] = artifact;
+        else run.artifacts = [...run.artifacts, artifact];
+
+        const existingBlkIdx = run.blocks.findIndex(
+          (b) => b.type === "artifact" && (b.artifact?.path || b.artifact?.id || b.artifact?.name) === artKey
+        );
+        if (existingBlkIdx >= 0) {
+          run.blocks[existingBlkIdx] = { ...run.blocks[existingBlkIdx], artifact };
+          run.blocks = [...run.blocks];
+        } else {
+          run.blocks = [...run.blocks, { id: createUuidV4(), type: "artifact", artifact }];
+        }
+      };
 
       while (!run.userAborted && !run.controller.signal.aborted) {
         if (hasTools) compactWorkingMessages(workingMessages);
@@ -1124,9 +1226,14 @@ export function startChatRun({
           return textBlock;
         };
 
+        const planAnchor = isAgent ? buildLivePlanAnchorMessage(run.plan) : null;
+        const turnMessages = planAnchor
+          ? [...workingMessages, { role: planAnchor.role, content: planAnchor.content }]
+          : workingMessages;
+
         const turnResult = await executeTurnWithRetry({
           modelId: model.requestModel || model.id,
-          messages: workingMessages,
+          messages: turnMessages,
           tools: hasTools ? tools : [],
           sampling,
           thinkingEffort,
@@ -1198,6 +1305,33 @@ export function startChatRun({
             emitUpdate(true);
             continue;
           }
+          if (isAgent && hasTools && !run.userAborted && !run.planMode && completionGateNudges < MAX_COMPLETION_GATE_NUDGES) {
+            const unfinishedSteps = (Array.isArray(run.plan) ? run.plan : []).filter(
+              (s) => s.status === "pending" || s.status === "in_progress"
+            );
+            const lastExecStep = [...run.steps].reverse().find((s) =>
+              ["run_terminal", "run_tests", "run_code", "patch_file", "write_file"].includes(s.name)
+            );
+            const hasUnresolvedFailure = lastExecStep && lastExecStep.status === "error";
+            if (unfinishedSteps.length > 0 || hasUnresolvedFailure) {
+              completionGateNudges += 1;
+              const reasons = [];
+              if (unfinishedSteps.length > 0) {
+                reasons.push(`Unfinished plan steps: ${unfinishedSteps.map((s) => `[${s.status}] ${s.title}`).join("; ")}`);
+              }
+              if (hasUnresolvedFailure) {
+                reasons.push(`Last execution step "${lastExecStep.name}" ended with an error.`);
+              }
+              workingMessages.push({ role: "assistant", content: cleanTurnText || "" });
+              workingMessages.push({
+                role: "user",
+                content: `[Completion check] ${reasons.join(" ")} Continue executing the remaining work or fix the failure, and update the plan via update_plan (mark completed steps done, or explicitly skipped/failed with a note) before giving your final summary.`,
+              });
+              run.statusNote = "Completing remaining plan steps...";
+              emitUpdate(true);
+              continue;
+            }
+          }
           emitUpdate(true);
           break;
         }
@@ -1216,8 +1350,115 @@ export function startChatRun({
           run.blocks = [...run.blocks, activeToolBlock];
         }
 
-        for (const tc of toolCalls) {
+        const executeToolAndRecord = async (tc, parsedArgs, targetToolBlock) => {
+          const toolName = tc.function?.name || "";
+          const stepRecord = {
+            id: tc.id || createUuidV4(),
+            name: toolName,
+            arguments: parsedArgs,
+            status: "running",
+            output: undefined,
+            durationMs: undefined,
+          };
+          targetToolBlock.steps = [...targetToolBlock.steps, stepRecord];
+          run.steps = [...run.steps, stepRecord];
+          run.blocks = [...run.blocks];
+          emitUpdate(true);
+
+          const started = Date.now();
+          let toolOutput;
+          let ok = true;
+          try {
+            const out = await executeAgentTool({
+              name: toolName,
+              arguments: parsedArgs,
+              sessionId: safeSessionId,
+              ip,
+            });
+            ok = out.ok !== false;
+            toolOutput = out.result;
+            if (out.artifact) {
+              pushInlineArtifactBlock(out.artifact);
+            }
+            if (out.modeSwitchSuggestion) run.modeSwitchSuggestion = out.modeSwitchSuggestion;
+            if (Array.isArray(out.plan)) run.plan = normalizePlanSteps(out.plan, run.plan);
+            if (Array.isArray(out.sources)) mergeSources(out.sources);
+            if (["write_file", "create_folder", "patch_file", "move_file", "archive_files", "unarchive_file", "delete_file", "send_file", "generate_svg", "generate_image", "preview_web", "run_terminal", "run_code", "install_package"].includes(toolName)) {
+              run.workspaceDirty = true;
+            }
+            if (toolName === "install_skill" || toolName === "patch_skill") {
+              run.skillsDirty = true;
+              const skSlug = toolOutput?.slug || toolOutput?.skill?.slug || parsedArgs?.slug;
+              const skAction = toolOutput?.action === "patched" ? "patched" : "created";
+              if (skSlug && ok) {
+                run.selfImprovement = {
+                  action: toolName === "patch_skill" ? "patch_skill" : "create_skill",
+                  slug: skSlug,
+                  name: toolOutput?.name || toolOutput?.skill?.name || skSlug,
+                  version: toolOutput?.version || 1,
+                  label: `Self-improvement review: Skill '${skSlug}' ${skAction}`,
+                  detail: toolOutput?.description || parsedArgs?.description || "",
+                };
+              }
+            }
+            if (toolName === "save_memory") run.memoryDirty = true;
+          } catch (toolErr) {
+            ok = false;
+            toolOutput = { error: textValue(toolErr?.message || toolErr) };
+          }
+
+          stepRecord.status = ok ? "done" : "error";
+          stepRecord.output = toolOutput;
+          stepRecord.durationMs = Date.now() - started;
+          targetToolBlock.steps = [...targetToolBlock.steps];
+          run.steps = [...run.steps];
+          run.blocks = [...run.blocks];
+          emitUpdate(true);
+
+          return {
+            role: "tool",
+            tool_call_id: tc.id || stepRecord.id,
+            name: toolName,
+            content: typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput),
+          };
+        };
+
+        let tcIdx = 0;
+        while (tcIdx < toolCalls.length) {
           if (run.userAborted || run.controller.signal.aborted) break;
+
+          const parallelBatch = [];
+          while (tcIdx < toolCalls.length) {
+            const candidate = toolCalls[tcIdx];
+            const candName = candidate.function?.name || "";
+            if (!PARALLEL_READ_ONLY_TOOLS.has(candName)) break;
+            const check = parseToolArgsStrict(candidate.function?.arguments);
+            if (!check.ok) break;
+            parallelBatch.push({ tc: candidate, args: check.value });
+            tcIdx += 1;
+          }
+
+          if (parallelBatch.length > 0) {
+            let batchToolBlock = run.blocks[run.blocks.length - 1];
+            if (!batchToolBlock || batchToolBlock.type !== "tools") {
+              batchToolBlock = { id: createUuidV4(), type: "tools", steps: [] };
+              run.blocks = [...run.blocks, batchToolBlock];
+            }
+            const toolMsgs = await Promise.all(
+              parallelBatch.map((item) => executeToolAndRecord(item.tc, item.args, batchToolBlock))
+            );
+            for (const tm of toolMsgs) workingMessages.push(tm);
+            continue;
+          }
+
+          const tc = toolCalls[tcIdx];
+          tcIdx += 1;
+
+          let currentToolBlock = run.blocks[run.blocks.length - 1];
+          if (!currentToolBlock || currentToolBlock.type !== "tools") {
+            currentToolBlock = { id: createUuidV4(), type: "tools", steps: [] };
+            run.blocks = [...run.blocks, currentToolBlock];
+          }
 
           const toolName = tc.function?.name || "";
           const parsedCheck = parseToolArgsStrict(tc.function?.arguments);
@@ -1231,7 +1472,7 @@ export function startChatRun({
               output: { error: `Invalid or truncated JSON arguments (${parsedCheck.error}). Please retry with valid JSON.` },
               durationMs: 0,
             };
-            activeToolBlock.steps = [...activeToolBlock.steps, badStep];
+            currentToolBlock.steps = [...currentToolBlock.steps, badStep];
             run.steps = [...run.steps, badStep];
             run.blocks = [...run.blocks];
             emitUpdate(true);
@@ -1265,7 +1506,7 @@ export function startChatRun({
               output: undefined,
               durationMs: undefined,
             };
-            activeToolBlock.steps = [...activeToolBlock.steps, qStep];
+            currentToolBlock.steps = [...currentToolBlock.steps, qStep];
             run.steps = [...run.steps, qStep];
             run.blocks = [...run.blocks];
             const qStart = Date.now();
@@ -1273,7 +1514,7 @@ export function startChatRun({
             qStep.status = reply.aborted ? "rejected" : "done";
             qStep.output = reply;
             qStep.durationMs = Date.now() - qStart;
-            activeToolBlock.steps = [...activeToolBlock.steps];
+            currentToolBlock.steps = [...currentToolBlock.steps];
             run.steps = [...run.steps];
             run.blocks = [...run.blocks];
             emitUpdate(true);
@@ -1287,7 +1528,7 @@ export function startChatRun({
           }
 
           if (toolName === "propose_plan") {
-            const planSteps = normalizePlanSteps(parsedArgs?.steps);
+            const planSteps = normalizePlanSteps(parsedArgs?.steps, run.plan);
             const planPayload = {
               title: String(parsedArgs?.title || "Execution Plan").trim(),
               summary: String(parsedArgs?.summary || "").trim(),
@@ -1302,15 +1543,41 @@ export function startChatRun({
               output: undefined,
               durationMs: undefined,
             };
-            activeToolBlock.steps = [...activeToolBlock.steps, pStep];
+            currentToolBlock.steps = [...currentToolBlock.steps, pStep];
             run.steps = [...run.steps, pStep];
             run.blocks = [...run.blocks];
             const pStart = Date.now();
             const reply = await requestPlanApproval(planPayload);
+            let toolReplyPayload = reply;
+            if (reply.decision === "approve") {
+              run.planApproved = true;
+              run.planMode = false;
+              if (Array.isArray(reply.editedSteps) && reply.editedSteps.length > 0) {
+                run.plan = reply.editedSteps;
+              }
+              if (run.plan.length > 0 && !run.plan.some((s) => s.status === "in_progress")) {
+                run.plan = run.plan.map((s, idx) => (idx === 0 && s.status === "pending" ? { ...s, status: "in_progress", startedAt: new Date().toISOString() } : s));
+              }
+              toolReplyPayload = {
+                decision: "approve",
+                approved: true,
+                steps: run.plan.map((s) => ({ title: s.title, status: s.status, note: s.note })),
+                activeStep: run.plan.find((s) => s.status === "in_progress")?.title || run.plan[0]?.title || "",
+                instruction: "Plan approved by user. Follow the exact approved steps above. Step 1 is now in_progress. Execute immediately step-by-step, calling update_plan as each step completes (done) and the next starts (in_progress) until every step is done.",
+              };
+            } else if (reply.decision === "revise") {
+              run.planApproved = false;
+              toolReplyPayload = {
+                decision: "revise",
+                approved: false,
+                feedback: reply.feedback || "",
+                instruction: "User requested changes to the plan. Update the plan according to feedback and call propose_plan again before making mutating changes.",
+              };
+            }
             pStep.status = reply.decision === "approve" ? "done" : "rejected";
-            pStep.output = reply;
+            pStep.output = toolReplyPayload;
             pStep.durationMs = Date.now() - pStart;
-            activeToolBlock.steps = [...activeToolBlock.steps];
+            currentToolBlock.steps = [...currentToolBlock.steps];
             run.steps = [...run.steps];
             run.blocks = [...run.blocks];
             emitUpdate(true);
@@ -1318,7 +1585,32 @@ export function startChatRun({
               role: "tool",
               tool_call_id: tc.id || pStep.id,
               name: toolName,
-              content: JSON.stringify(reply),
+              content: JSON.stringify(toolReplyPayload),
+            });
+            continue;
+          }
+
+          if (isAgent && run.planMode && !run.planApproved && PLAN_MODE_MUTATING_TOOLS.has(toolName)) {
+            const blockedStep = {
+              id: tc.id || createUuidV4(),
+              name: toolName,
+              arguments: parsedArgs,
+              status: "rejected",
+              output: {
+                blockedByPlanMode: true,
+                error: "Plan Mode is active. Call propose_plan(title, summary, steps) and wait for user approval before running mutating tools.",
+              },
+              durationMs: 0,
+            };
+            currentToolBlock.steps = [...currentToolBlock.steps, blockedStep];
+            run.steps = [...run.steps, blockedStep];
+            run.blocks = [...run.blocks];
+            emitUpdate(true);
+            workingMessages.push({
+              role: "tool",
+              tool_call_id: tc.id || blockedStep.id,
+              name: toolName,
+              content: JSON.stringify(blockedStep.output),
             });
             continue;
           }
@@ -1334,7 +1626,7 @@ export function startChatRun({
               output: { rejected: true, reason: "User rejected tool execution" },
               durationMs: 0,
             };
-            activeToolBlock.steps = [...activeToolBlock.steps, rejectedStep];
+            currentToolBlock.steps = [...currentToolBlock.steps, rejectedStep];
             run.steps = [...run.steps, rejectedStep];
             run.blocks = [...run.blocks];
             emitUpdate(true);
@@ -1347,78 +1639,8 @@ export function startChatRun({
             continue;
           }
 
-          const stepRecord = {
-            id: tc.id || createUuidV4(),
-            name: toolName,
-            arguments: parsedArgs,
-            status: "running",
-            output: undefined,
-            durationMs: undefined,
-          };
-          activeToolBlock.steps = [...activeToolBlock.steps, stepRecord];
-          run.steps = [...run.steps, stepRecord];
-          run.blocks = [...run.blocks];
-          emitUpdate(true);
-
-          const started = Date.now();
-          let toolOutput;
-          let ok = true;
-          try {
-            const out = await executeAgentTool({
-              name: toolName,
-              arguments: parsedArgs,
-              sessionId: safeSessionId,
-              ip,
-            });
-            ok = out.ok !== false;
-            toolOutput = out.result;
-            if (out.artifact) {
-              const artKey = out.artifact.path || out.artifact.id || out.artifact.name;
-              const existsIdx = run.artifacts.findIndex((a) => (a.path || a.id || a.name) === artKey);
-              if (existsIdx >= 0) run.artifacts[existsIdx] = out.artifact;
-              else run.artifacts = [...run.artifacts, out.artifact];
-            }
-            if (out.modeSwitchSuggestion) run.modeSwitchSuggestion = out.modeSwitchSuggestion;
-            if (Array.isArray(out.plan)) run.plan = out.plan;
-            if (Array.isArray(out.sources)) mergeSources(out.sources);
-            if (["write_file", "create_folder", "patch_file", "move_file", "archive_files", "unarchive_file", "delete_file", "send_file", "generate_svg", "generate_image", "preview_web", "run_terminal", "run_code", "install_package"].includes(toolName)) {
-              run.workspaceDirty = true;
-            }
-            if (toolName === "install_skill" || toolName === "patch_skill") {
-              run.skillsDirty = true;
-              const skSlug = toolOutput?.slug || toolOutput?.skill?.slug || parsedArgs?.slug;
-              const skAction = toolOutput?.action === "patched" ? "patched" : "created";
-              if (skSlug && ok) {
-                run.selfImprovement = {
-                  action: toolName === "patch_skill" ? "patch_skill" : "create_skill",
-                  slug: skSlug,
-                  name: toolOutput?.name || toolOutput?.skill?.name || skSlug,
-                  version: toolOutput?.version || 1,
-                  label: `Self-improvement review: Skill '${skSlug}' ${skAction}`,
-                  detail: toolOutput?.description || parsedArgs?.description || "",
-                };
-              }
-            }
-            if (toolName === "save_memory") run.memoryDirty = true;
-          } catch (toolErr) {
-            ok = false;
-            toolOutput = { error: textValue(toolErr?.message || toolErr) };
-          }
-
-          stepRecord.status = ok ? "done" : "error";
-          stepRecord.output = toolOutput;
-          stepRecord.durationMs = Date.now() - started;
-          activeToolBlock.steps = [...activeToolBlock.steps];
-          run.steps = [...run.steps];
-          run.blocks = [...run.blocks];
-          emitUpdate(true);
-
-          workingMessages.push({
-            role: "tool",
-            tool_call_id: tc.id || stepRecord.id,
-            name: toolName,
-            content: typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput),
-          });
+          const toolMsg = await executeToolAndRecord(tc, parsedArgs, currentToolBlock);
+          workingMessages.push(toolMsg);
         }
 
         if (run.steerQueue.length > 0 && !run.userAborted) {
@@ -1466,6 +1688,14 @@ export function startChatRun({
           run.selfImprovement = review.selfImprovement;
           if (review.skillsDirty) run.skillsDirty = true;
           if (review.memoryDirty) run.memoryDirty = true;
+        }
+      }
+
+      if (!run.userAborted && Array.isArray(run.plan) && run.plan.length > 0) {
+        const hasPending = run.plan.some((s) => s.status === "pending");
+        const hasInProgress = run.plan.some((s) => s.status === "in_progress");
+        if (hasInProgress && !hasPending) {
+          run.plan = run.plan.map((s) => (s.status === "in_progress" ? { ...s, status: "done" } : s));
         }
       }
 

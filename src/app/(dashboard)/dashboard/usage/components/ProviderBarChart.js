@@ -16,9 +16,12 @@ import Card from "@/shared/components/Card";
 
 const COLORS = ["#6366f1", "#14b8a6", "#f59e0b", "#f43f5e", "#8b5cf6", "#06b6d4", "#10b981", "#f97316"];
 
+const fmtFull = (n) => new Intl.NumberFormat("en-US").format(Math.round(Number(n || 0)));
+
 const fmtTokens = (n) => {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n || 0);
 };
 
@@ -96,7 +99,7 @@ export default function ProviderBarChart({ byProvider }) {
                 fontSize: "12px",
                 boxShadow: "0 12px 32px rgba(0,0,0,0.22)",
               }}
-              formatter={(value) => [fmt(value), label]}
+              formatter={(value) => [fmtFull(value), label]}
             />
             <Bar dataKey={viewMode} radius={[8, 8, 2, 2]} isAnimationActive animationDuration={450}>
               {chartData.map((_, i) => (

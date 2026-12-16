@@ -1,3 +1,24 @@
+## [1.0.1] - 2026-12-15
+
+### Changed
+- **Container-Aware Adaptive KPI Numbers (`AdaptiveNumber`)**: Usage Analytics and IP Security KPI cards now measure actual container width with `ResizeObserver`—displaying full comma-separated numbers on desktop and wide viewports, and automatically switching to compact notation (`K`/`M`/`B`/`T`) only when a narrow container would otherwise truncate into `...` (with exact full values preserved in hover tooltips).
+
+## [1.0.0] - 2026-12-15
+
+### Added
+- **Multi-Rule Prompt Injection Engine**: Unlimited ordered Global & Custom prompt injection rules with Endpoint-style `TagMultiSelect` dropdowns for Providers/Prefixes, Models/Combos (wildcards supported), API Keys, Exclusions, Single & Multi-Turn Chat modes, and upgraded Live Stack Tester with merged output preview.
+- **Autonomous Agent Task & Plan Engine**: Live Plan State Anchor injected per turn, Anti-Premature-Stop Completion Gate, parallel read-only tool execution, directly editable Plan Mode approval cards (edit/add/remove/reorder steps), inline unified diff view for `patch_file`, and chronological inline Media & Document Artifact cards.
+- **Official `@jakisoft/router` npm Package & Release Workflow**: Full migration of version checker, CLI, updater, landing page, and `.github/workflows/release.yml` for automated npm publishing and GitHub Releases.
+- **Unified Brand Logo & Layout-Matched Shimmer Skeletons**: Applied the JakyRouter logo (`/favicon.svg`) across Sidebar, Login, Landing, PageLoading, and Topology, plus precision layout-matched shimmer skeletons and `loading.js` across dashboard routes.
+
+### Changed
+- **Usage Analytics Polish**: Full-precision token/request numbers (removing forced `B`/`M` abbreviations on wide cards and tooltips) and cleaner KPI cards without cluttered percentage progress bars while preserving the classic Usage layout and Recharts visualizations.
+- **Documentation**: Rebuilt `README.md` and `cli/README.md` following the classic 9Router layout tailored completely to JakyRouter (`@jakisoft/router`).
+
+### Fixed
+- Fixed critical bug where `migrateModelPromptsToVariants()` silently deleted saved Model Rules on every request/read.
+- Fixed missing `effectiveRequestedModel` / prefix alias resolution in `chat.js` so prefix, alias, combo, model, and API key prompt injection rules all resolve reliably.
+
 # v0.5.112 (2026-10-28)
 
 ## Features
