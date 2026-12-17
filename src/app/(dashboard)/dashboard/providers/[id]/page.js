@@ -6,7 +6,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { getProviderIconSrc, getCustomProviderFaviconSrc, CUSTOM_PROVIDER_FALLBACK_ICON, markProviderIconMissing } from "@/shared/utils/providerIcon";
 import ProviderIcon from "@/shared/components/ProviderIcon";
-import { Card, Button, Badge, Input, Modal, ProviderDetailSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, ZedAuthModal, XiaomiMimoAuthModal, IFlowCookieModal, GitLabAuthModal, Toggle, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
+import { Card, Button, Badge, Input, Modal, ProviderDetailSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, ZedAuthModal, XiaomiMimoAuthModal, IFlowCookieModal, GitLabAuthModal, Toggle, Checkbox, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, USAGE_SUPPORTED_PROVIDERS, USAGE_APIKEY_PROVIDERS, getProviderAlias, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import { parseQuotaData, getQuotaCache, setQuotaCache } from "@/app/(dashboard)/dashboard/usage/components/ProviderLimits/utils";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
@@ -1773,11 +1773,9 @@ export default function ProviderDetailPage() {
               {connections.length > 0 && (
                 <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/45 pb-2.5">
                   <label className="flex cursor-pointer items-center gap-2.5 text-xs text-text-muted hover:text-primary select-none">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={allSelected}
                       onChange={toggleSelectAllConnections}
-                      className="ios-checkbox"
                     />
                     <span className="font-medium">Select All ({connections.length})</span>
                   </label>
@@ -1882,16 +1880,18 @@ export default function ProviderDetailPage() {
               {"Available Models"}
             </h2>
             {providerThinkingLevels && (
-              <select
+              <Select
+                size="xs"
+                searchable={false}
                 value={thinkingMode}
                 onChange={(e) => handleThinkingModeChange(e.target.value)}
                 title={translate("Appends (level) suffix to copied model names")}
-                className="rounded-xl border border-border/70 bg-surface-2/80 px-2.5 py-1 text-xs focus:border-primary focus:outline-none"
-              >
-                {providerThinkingLevels.map((opt) => (
-                  <option key={opt} value={opt}>{`${translate("Thinking")}: ${translate(opt.charAt(0).toUpperCase() + opt.slice(1))}`}</option>
-                ))}
-              </select>
+                options={providerThinkingLevels.map((opt) => ({
+                  value: opt,
+                  label: `${translate("Thinking")}: ${translate(opt.charAt(0).toUpperCase() + opt.slice(1))}`,
+                }))}
+                className="w-40"
+              />
             )}
           </div>
           {!isCompatible && (() => {

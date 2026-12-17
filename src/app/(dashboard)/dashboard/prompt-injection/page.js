@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { Card, Button, Input, Modal, Toggle, Badge, ConfirmModal } from "@/shared/components";
+import { Card, Button, Input, Modal, Toggle, Badge, ConfirmModal, PromptInjectionSkeleton, Select } from "@/shared/components";
 import TagMultiSelect from "@/app/(dashboard)/dashboard/endpoint/components/TagMultiSelect";
 import {
   Plus,
@@ -70,52 +70,6 @@ function TextMetrics({ text }) {
     <span className="text-[11px] font-mono text-text-muted">
       {chars.toLocaleString()} chars · {lines.toLocaleString()} lines
     </span>
-  );
-}
-
-function PromptInjectionPageSkeleton() {
-  return (
-    <div className="flex min-w-0 flex-col gap-5">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="glass-card rounded-2xl p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div className="shimmer-skeleton h-3 w-24 rounded-lg" />
-              <div className="shimmer-skeleton size-7 rounded-xl" />
-            </div>
-            <div className="shimmer-skeleton h-7 w-20 rounded-lg" />
-            <div className="shimmer-skeleton h-2.5 w-32 rounded-lg" />
-          </div>
-        ))}
-      </div>
-      <div className="glass-card rounded-2xl p-5 flex flex-col gap-4">
-        <div className="flex items-center justify-between pb-3 border-b border-border/50">
-          <div className="flex items-center gap-3">
-            <div className="shimmer-skeleton size-8 rounded-xl" />
-            <div className="space-y-1.5">
-              <div className="shimmer-skeleton h-3.5 w-44 rounded-lg" />
-              <div className="shimmer-skeleton h-2.5 w-64 rounded-lg" />
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <div className="shimmer-skeleton h-8 w-28 rounded-xl" />
-            <div className="shimmer-skeleton h-8 w-28 rounded-xl" />
-          </div>
-        </div>
-        <div className="space-y-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <div key={i} className="shimmer-skeleton h-24 w-full rounded-2xl" />
-          ))}
-        </div>
-      </div>
-      <div className="glass-card rounded-2xl p-5 flex flex-col gap-4">
-        <div className="shimmer-skeleton h-4 w-48 rounded-lg" />
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className="shimmer-skeleton h-28 rounded-xl" />
-          <div className="shimmer-skeleton h-28 rounded-xl" />
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -710,7 +664,7 @@ export default function PromptInjectionPage() {
     legacyKeyRules.length > 0;
 
   if (loading) {
-    return <PromptInjectionPageSkeleton />;
+    return <PromptInjectionSkeleton />;
   }
 
   return (
@@ -1171,16 +1125,15 @@ export default function PromptInjectionPage() {
             onChange={(e) => setPreviewModel(e.target.value)}
             inputClassName="h-9 py-1.5 text-xs font-mono"
           />
-          <select
+          <Select
+            size="sm"
             value={previewKeyId}
             onChange={(e) => setPreviewKeyId(e.target.value)}
-            className="h-9 rounded-xl glass-input px-3 text-xs text-text-main focus:outline-none"
-          >
-            <option value="">Any API Key</option>
-            {apiKeys.map((k) => (
-              <option key={k.id} value={k.id}>{k.name}</option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "Any API Key" },
+              ...apiKeys.map((k) => ({ value: k.id, label: k.name })),
+            ]}
+          />
           <Button type="submit" variant="primary" size="md" fullWidth loading={previewLoading}>
             Test Stack
           </Button>
@@ -1559,14 +1512,17 @@ export default function PromptInjectionPage() {
                       e.target.value = "";
                     }}
                   />
-                  <select
+                  <Select
+                    size="xs"
+                    searchable={false}
                     value={ruleUploadMode}
                     onChange={(e) => setRuleUploadMode(e.target.value)}
-                    className="h-7 rounded-lg glass-input px-2 text-[11px] text-text-main focus:outline-none"
-                  >
-                    <option value="replace">File: Replace</option>
-                    <option value="append">File: Append</option>
-                  </select>
+                    options={[
+                      { value: "replace", label: "File: Replace" },
+                      { value: "append", label: "File: Append" },
+                    ]}
+                    className="w-28"
+                  />
                   <button
                     type="button"
                     onClick={() => ruleFileRef.current?.click()}
@@ -1641,18 +1597,21 @@ export default function PromptInjectionPage() {
                 {ruleForm.turns.map((turn, tIdx) => (
                   <div key={tIdx} className="rounded-xl glass-subcard p-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <select
+                      <Select
+                        size="xs"
+                        searchable={false}
                         value={turn.role}
                         onChange={(e) => {
                           const next = [...ruleForm.turns];
                           next[tIdx] = { ...next[tIdx], role: e.target.value };
                           setRuleForm({ ...ruleForm, turns: next });
                         }}
-                        className="h-7 rounded-lg glass-input px-2 text-xs text-text-main"
-                      >
-                        <option value="user">User</option>
-                        <option value="assistant">Assistant</option>
-                      </select>
+                        options={[
+                          { value: "user", label: "User" },
+                          { value: "assistant", label: "Assistant" },
+                        ]}
+                        className="w-28"
+                      />
                       {ruleForm.turns.length > 1 && (
                         <button
                           type="button"
@@ -1728,18 +1687,18 @@ export default function PromptInjectionPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div className="space-y-1">
-              <label className="font-medium text-text-main">Position</label>
-              <select
-                value={formVariant.position}
-                onChange={(e) => setFormVariant({ ...formVariant, position: e.target.value })}
-                className="w-full h-9 text-xs px-2.5 rounded-xl glass-input text-text-main focus:outline-none"
-              >
-                <option value="prepend">Prepend</option>
-                <option value="append">Append</option>
-                <option value="replace">Replace</option>
-              </select>
-            </div>
+            <Select
+              label="Position"
+              size="sm"
+              searchable={false}
+              value={formVariant.position}
+              onChange={(e) => setFormVariant({ ...formVariant, position: e.target.value })}
+              options={[
+                { value: "prepend", label: "Prepend" },
+                { value: "append", label: "Append" },
+                { value: "replace", label: "Replace" },
+              ]}
+            />
             <Input
               label="Temperature"
               type="number"

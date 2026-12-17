@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Modal from "./Modal";
+import Select from "./Select";
+import Checkbox from "./Checkbox";
 
 const REGISTRY_ENDPOINT = "/api/cli-tools/cowork-mcp-registry";
 const TOOLS_ENDPOINT = "/api/cli-tools/cowork-mcp-tools";
@@ -113,15 +115,18 @@ export default function McpMarketplaceModal({ isOpen, onClose, onAdd, addedNames
             placeholder="Search by name or description..."
             className="flex-1 px-2 py-1.5 bg-surface rounded text-xs border border-border focus:outline-none focus:ring-1 focus:ring-primary/50"
           />
-          <select
+          <Select
+            size="sm"
+            searchable={false}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="px-2 py-1.5 bg-surface rounded text-xs border border-border focus:outline-none focus:ring-1 focus:ring-primary/50"
-          >
-            <option value="all">All</option>
-            <option value="authless">Authless</option>
-            <option value="oauth">OAuth</option>
-          </select>
+            options={[
+              { value: "all", label: "All" },
+              { value: "authless", label: "Authless" },
+              { value: "oauth", label: "OAuth" },
+            ]}
+            className="w-28 shrink-0"
+          />
         </div>
 
         {error && (
@@ -218,11 +223,10 @@ export default function McpMarketplaceModal({ isOpen, onClose, onAdd, addedNames
                           <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto">
                             {toolKeys.map((t) => (
                               <label key={t} className="flex items-center gap-1.5 text-[10px] cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 px-1 rounded">
-                                <input
-                                  type="checkbox"
+                                <Checkbox
+                                  size="sm"
                                   checked={!!sel[t]}
                                   onChange={() => toggleTool(s.url, t)}
-                                  className="size-3"
                                 />
                                 <span className="truncate">{t}</span>
                               </label>
